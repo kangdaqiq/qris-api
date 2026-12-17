@@ -15,13 +15,19 @@ function renderCheckoutHtml(qris) {
     const qrImageUrl = `https://api.qrserver.com/v1/create-qr-code/?size=280x280&data=${encodeURIComponent(qris.data)}`;
     const expiresTimestamp = qris.expiresAt.getTime();
     const qrisId = qris.id;
+    const isGopay = qris.provider === 'gopay';
+    const providerTitle = isGopay ? 'GoPay' : 'ShopeePay';
+    const accentHex = isGopay ? '#00aed9' : '#ee4d2d';
+    const accentHover = isGopay ? '#0284c7' : '#d73a1e';
+    const accentRgbaBg = isGopay ? 'rgba(0, 174, 217, 0.15)' : 'rgba(238, 77, 45, 0.15)';
+    const accentRgbaBorder = isGopay ? 'rgba(0, 174, 217, 0.3)' : 'rgba(238, 77, 45, 0.3)';
 
     return `<!DOCTYPE html>
 <html lang="id">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Pembayaran QRIS ShopeePay - ${formattedAmount}</title>
+    <title>Pembayaran QRIS ${providerTitle} - ${formattedAmount}</title>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', sans-serif; }
@@ -48,13 +54,13 @@ function renderCheckoutHtml(qris) {
             display: inline-flex;
             align-items: center;
             gap: 8px;
-            background: rgba(238, 77, 45, 0.15);
-            color: #ee4d2d;
+            background: ${accentRgbaBg};
+            color: ${accentHex};
             font-weight: 700;
             font-size: 13px;
             padding: 6px 16px;
             border-radius: 20px;
-            border: 1px solid rgba(238, 77, 45, 0.3);
+            border: 1px solid ${accentRgbaBorder};
             margin-bottom: 18px;
         }
         .amount-title { font-size: 14px; color: #94a3b8; margin-bottom: 4px; }
@@ -115,7 +121,7 @@ function renderCheckoutHtml(qris) {
 
         .btn-check {
             width: 100%;
-            background: #ee4d2d;
+            background: ${accentHex};
             color: #ffffff;
             border: none;
             font-weight: 700;
@@ -128,9 +134,9 @@ function renderCheckoutHtml(qris) {
             align-items: center;
             justify-content: center;
             gap: 8px;
-            box-shadow: 0 4px 12px rgba(238, 77, 45, 0.3);
+            box-shadow: 0 4px 12px ${accentRgbaBorder};
         }
-        .btn-check:hover { background: #d73a1e; transform: translateY(-1px); }
+        .btn-check:hover { background: ${accentHover}; transform: translateY(-1px); }
         .btn-check:disabled { background: #475569; cursor: not-allowed; opacity: 0.7; transform: none; box-shadow: none; }
 
         .toggle-box {
@@ -142,7 +148,7 @@ function renderCheckoutHtml(qris) {
             color: #94a3b8;
             margin-top: 16px;
         }
-        .toggle-box input[type="checkbox"] { width: 16px; height: 16px; accent-color: #ee4d2d; cursor: pointer; }
+        .toggle-box input[type="checkbox"] { width: 16px; height: 16px; accent-color: ${accentHex}; cursor: pointer; }
 
         .spinner {
             width: 18px;
@@ -176,7 +182,7 @@ function renderCheckoutHtml(qris) {
     <div class="card">
         <div class="badge-qris">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
-            ShopeePay / QRIS Dinamis
+            ${providerTitle} / QRIS Dinamis
         </div>
 
         <div class="amount-title">Total Pembayaran</div>

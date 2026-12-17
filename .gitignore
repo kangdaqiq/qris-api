@@ -1,5 +1,6 @@
-# Environment Variables
+# Environment Variables & Sensitive Sessions
 .env
+.gopay-session.json
 
 # Dependencies
 node_modules/

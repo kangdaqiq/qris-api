@@ -18,11 +18,14 @@ const {
     parseAmount,
     STATUS_MAP
 } = require('./src/shopeeService');
+const gopaySession = require('./src/gopaySession');
+const gopayService = require('./src/gopayService');
 const { renderCheckoutHtml } = require('./src/checkoutView');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
 const API_KEY = process.env.API_KEY || 'shopee-secret-key';
+const DEFAULT_PROVIDER = (process.env.DEFAULT_PROVIDER || 'shopeepay').toLowerCase();
 let shopeeToken = process.env.SHOPEE_TOKEN || '';
 
 const QRIS_EXPIRY_MS = 15 * 60 * 1000; // 15 menit
@@ -62,6 +65,29 @@ setInterval(() => {
         }
     }
 }, 60 * 60 * 1000);
+
+// Auto-refresh sesi GoPay / GoBiz di background setiap 6 jam
+setInterval(async () => {
+    try {
+        const session = gopaySession.loadSession();
+        if (session && session.refresh_token && gopaySession.isTokenExpired(session)) {
+            logEvent('INFO', '[GOPAY] Auto-refresh: Memperbarui sesi token GoBiz...');
+            await gopaySession.refreshSession();
+            logEvent('INFO', '[GOPAY] Auto-refresh berhasil.');
+        }
+    } catch (err) {
+        logEvent('ERROR', `[GOPAY] Gagal auto-refresh sesi: ${err.message}`);
+        await sendTelegramAlert(`⚠️ <b>GoPay Session Alert</b>\nGagal auto-refresh token GoBiz:\n<code>${err.message}</code>\n\nSilakan login ulang via <code>node login-gopay.js</code>.`);
+    }
+}, 6 * 60 * 60 * 1000);
+
+// Helper menentukan provider aktif dari request (shopeepay | gopay)
+function resolveProvider(req) {
+    const raw = req.body?.provider || req.query?.provider || req.headers['x-qris-provider'] || DEFAULT_PROVIDER;
+    const normalized = String(raw).toLowerCase().trim();
+    if (normalized === 'gopay' || normalized === 'gobiz') return 'gopay';
+    return 'shopeepay';
+}
 
 // Middleware
 app.use(cors({ origin: '*', credentials: true }));
@@ -194,6 +220,60 @@ async function verifyPaymentInternal(targetAmount, startTime, token, scopeId = n
     return null;
 }
 
+/**
+ * Logika Inti: Verifikasi Transaksi Masuk GoPay / GoBiz
+ */
+async function verifyGopayPaymentInternal(targetAmount, startTime, scopeId = null, merchantIdOverride = null, userAgent = null) {
+    const nowMs = Date.now();
+    let filterStartMs = nowMs - 24 * 3600 * 1000;
+
+    if (startTime) {
+        if (typeof startTime === 'number') {
+            filterStartMs = startTime < 10000000000 ? startTime * 1000 : startTime;
+        } else if (startTime instanceof Date) {
+            filterStartMs = startTime.getTime();
+        } else {
+            const parsed = new Date(startTime).getTime();
+            if (!isNaN(parsed)) filterStartMs = parsed;
+        }
+    }
+
+    const rawTransactions = await gopayService.fetchTransactionList({
+        startTime: filterStartMs,
+        endTime: nowMs,
+        pageSize: 20,
+        merchantId: merchantIdOverride,
+        userAgent
+    });
+
+    for (const rawTx of rawTransactions) {
+        const tx = gopayService.formatTransaction(rawTx);
+        if (tx.status !== 'success') continue;
+
+        const txTimeMs = new Date(tx.time).getTime();
+        if (tx.amount === targetAmount && txTimeMs >= filterStartMs) {
+            const claimKey = `gopay:${tx.transactionId}`;
+            const existingClaim = claimedTransactions.get(claimKey);
+
+            if (!existingClaim) {
+                claimedTransactions.set(claimKey, {
+                    scopeId: scopeId || 'backend-check',
+                    claimedAt: Date.now()
+                });
+                logEvent('SUCCESS', `[GOPAY] Transaksi ${tx.transactionId} senilai Rp ${tx.amount} terverifikasi lunas (Klaim: ${scopeId || 'manual'})`);
+                return { ...tx, provider: 'gopay' };
+            } else if (scopeId && existingClaim.scopeId === scopeId) {
+                return { ...tx, provider: 'gopay' };
+            } else {
+                logEvent('WARN', `[GOPAY] Transaksi ${tx.transactionId} nominal Rp ${tx.amount} sudah diklaim oleh invoice lain (${existingClaim.scopeId}). Mengabaikan...`);
+                continue;
+            }
+        }
+    }
+
+    return null;
+}
+
 // ================================================================
 // ROUTE ENDPOINTS
 // ================================================================
@@ -202,8 +282,10 @@ async function verifyPaymentInternal(targetAmount, startTime, token, scopeId = n
 app.get('/', (req, res) => {
     res.json({
         success: true,
-        service: 'ShopeePay Partner API Gateway (Clean & Transparent)',
-        version: '1.0.0',
+        service: 'QRIS Multi-Provider API Gateway (ShopeePay & GoPay - Clean & Transparent)',
+        version: '2.0.0',
+        providers: ['shopeepay', 'gopay'],
+        default_provider: DEFAULT_PROVIDER,
         documentation: 'Lihat README.md untuk panduan lengkap',
         timestamp: new Date().toISOString()
     });
@@ -213,18 +295,55 @@ app.get('/', (req, res) => {
 app.get('/api/health', (req, res) => {
     res.json({
         success: true,
-        message: 'ShopeePay Partner API Gateway is running healthy',
+        message: 'QRIS Multi-Provider API Gateway is running healthy',
+        providers: ['shopeepay', 'gopay'],
         timestamp: new Date().toISOString()
     });
 });
 
-// Cek Validitas Token Saat Ini
+// Cek Validitas Token Saat Ini (?provider=shopeepay | gopay | all)
 app.get('/token-status', apiKeyAuth, async (req, res) => {
+    const reqProvider = String(req.query.provider || DEFAULT_PROVIDER).toLowerCase();
+
+    if (reqProvider === 'all') {
+        const [spayRes, gopayRes] = await Promise.all([
+            validateToken(getActiveToken(req)),
+            gopayService.validateSession()
+        ]);
+        return res.json({
+            success: spayRes.valid || gopayRes.valid,
+            data: {
+                shopeepay: { token_status: spayRes.valid ? 'valid' : 'invalid', message: spayRes.message },
+                gopay: {
+                    token_status: gopayRes.valid ? 'valid' : 'invalid',
+                    message: gopayRes.message,
+                    merchant_name: gopayRes.merchant_name || '',
+                    expires_at: gopayRes.expires_at || null
+                }
+            }
+        });
+    }
+
+    if (reqProvider === 'gopay' || reqProvider === 'gobiz') {
+        const result = await gopayService.validateSession();
+        return res.json({
+            success: result.valid,
+            data: {
+                provider: 'gopay',
+                token_status: result.valid ? 'valid' : 'invalid',
+                message: result.message,
+                merchant_name: result.merchant_name || '',
+                expires_at: result.expires_at || null
+            }
+        });
+    }
+
     const token = getActiveToken(req);
     const result = await validateToken(token);
     res.json({
         success: result.valid,
         data: {
+            provider: 'shopeepay',
             token_status: result.valid ? 'valid' : 'invalid',
             message: result.message
         }
@@ -247,9 +366,10 @@ app.post('/update-token', apiKeyAuth, (req, res) => {
     });
 });
 
-// Buat Dynamic QRIS (Mendukung POST Body & GET Query)
+// Buat Dynamic QRIS (Mendukung POST Body & GET Query, Multi-Provider: shopeepay | gopay)
 app.all('/create-qris', apiKeyAuth, (req, res) => {
     const amount = req.body?.amount || req.query?.amount;
+    const provider = resolveProvider(req);
     const numAmount = parseInt(amount, 10);
 
     if (isNaN(numAmount) || numAmount <= 0) {
@@ -259,23 +379,29 @@ app.all('/create-qris', apiKeyAuth, (req, res) => {
         });
     }
 
-    const staticTemplate = process.env.QRIS_STATIC;
+    const staticTemplate = provider === 'gopay'
+        ? process.env.GOPAY_QRIS_STATIC
+        : process.env.QRIS_STATIC;
+
     if (!staticTemplate) {
+        const envVarName = provider === 'gopay' ? 'GOPAY_QRIS_STATIC' : 'QRIS_STATIC';
         return res.status(500).json({
             success: false,
-            error: 'QRIS_STATIC belum dikonfigurasi di berkas .env'
+            error: `${envVarName} belum dikonfigurasi di berkas .env`
         });
     }
 
     try {
         const dynamicCode = generateDynamicQRIS(staticTemplate, numAmount);
         const qrisId = crypto.randomBytes(4).toString('hex');
-        const trxId = 'SPAY-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+        const trxPrefix = provider === 'gopay' ? 'GOPAY-' : 'SPAY-';
+        const trxId = trxPrefix + crypto.randomBytes(4).toString('hex').toUpperCase();
         const expiresAt = new Date(Date.now() + QRIS_EXPIRY_MS);
 
         const qrisData = {
             id: qrisId,
             trxId: trxId,
+            provider: provider,
             data: dynamicCode,
             amount: numAmount,
             createdAt: new Date(),
@@ -290,14 +416,16 @@ app.all('/create-qris', apiKeyAuth, (req, res) => {
         const protocol = req.protocol;
         const qrisUrl = `${protocol}://${host}/qr/${qrisId}`;
 
-        logEvent('INFO', `QRIS Dinamis dibuat: ${trxId} | Nominal: Rp ${numAmount}`);
+        logEvent('INFO', `[${provider.toUpperCase()}] QRIS Dinamis dibuat: ${trxId} | Nominal: Rp ${numAmount}`);
 
         res.json({
             success: true,
             data: {
+                provider: provider,
                 qris_id: qrisId,
                 trx_id: trxId,
                 qris_url: qrisUrl,
+                qris_code: dynamicCode,
                 amount: numAmount,
                 expires_at: expiresAt.toISOString(),
                 expires_in: '15 menit'
@@ -349,7 +477,9 @@ app.get('/api/qr-status/:id', async (req, res) => {
     }
 
     try {
-        const matched = await verifyPaymentInternal(qris.amount, qris.createdAt, shopeeToken, qris.trxId);
+        const matched = qris.provider === 'gopay'
+            ? await verifyGopayPaymentInternal(qris.amount, qris.createdAt, qris.trxId, null, req.headers['user-agent'])
+            : await verifyPaymentInternal(qris.amount, qris.createdAt, shopeeToken, qris.trxId);
         if (matched) {
             qris.status = 'PAID';
             qris.transaction = matched;
@@ -367,7 +497,7 @@ app.all('/check-payment', apiKeyAuth, async (req, res) => {
     const amount = req.body?.amount || req.query?.amount;
     const startTime = req.body?.startTime || req.query?.startTime || req.query?.start_time;
     const scopeId = req.body?.trx_id || req.query?.trx_id || null;
-    const token = getActiveToken(req);
+    const provider = resolveProvider(req);
 
     const numAmount = parseInt(amount, 10);
     if (isNaN(numAmount) || numAmount <= 0) {
@@ -375,35 +505,64 @@ app.all('/check-payment', apiKeyAuth, async (req, res) => {
     }
 
     try {
-        const matched = await verifyPaymentInternal(numAmount, startTime, token, scopeId);
+        let matched;
+        if (provider === 'gopay') {
+            const merchantId = req.headers['x-gopay-merchant-id'] || null;
+            matched = await verifyGopayPaymentInternal(numAmount, startTime, scopeId, merchantId, req.headers['user-agent']);
+        } else {
+            const token = getActiveToken(req);
+            matched = await verifyPaymentInternal(numAmount, startTime, token, scopeId);
+        }
+
         if (matched) {
             return res.json({
                 success: true,
                 paid: true,
+                provider,
                 transaction: matched
             });
         } else {
             return res.json({
                 success: true,
                 paid: false,
+                provider,
                 message: 'Transaksi belum ditemukan atau sudah pernah diklaim'
             });
         }
     } catch (err) {
-        logEvent('ERROR', `Gagal cek pembayaran: ${err.message}`);
+        logEvent('ERROR', `[${provider.toUpperCase()}] Gagal cek pembayaran: ${err.message}`);
         return res.status(500).json({ success: false, error: err.message });
     }
 });
 
-// Mutasi Transaksi Terbaru
+// Mutasi Transaksi Terbaru (?provider=shopeepay | gopay)
 app.get('/transactions', apiKeyAuth, async (req, res) => {
-    const token = getActiveToken(req);
+    const provider = resolveProvider(req);
     const nowSeconds = Math.floor(Date.now() / 1000);
     const startTime = parseInt(req.query.startTime, 10) || (nowSeconds - 3 * 24 * 3600);
     const endTime = parseInt(req.query.endTime, 10) || nowSeconds;
     const pageSize = parseInt(req.query.pageSize, 10) || 20;
 
     try {
+        if (provider === 'gopay') {
+            const merchantId = req.headers['x-gopay-merchant-id'] || null;
+            const rawList = await gopayService.fetchTransactionList({
+                startTime,
+                endTime,
+                pageSize,
+                merchantId,
+                userAgent: req.headers['user-agent']
+            });
+            const formatted = rawList.map(gopayService.formatTransaction);
+            return res.json({
+                success: true,
+                provider: 'gopay',
+                total_amount: formatted.reduce((acc, t) => acc + t.amount, 0),
+                data: { transactions: formatted }
+            });
+        }
+
+        const token = getActiveToken(req);
         const result = await fetchTransactionList(token, { startTime, endTime, pageSize });
         if (!result || result.code !== 0) {
             return res.status(500).json({ success: false, error: result?.msg || 'Gagal mengambil mutasi Shopee' });
@@ -421,6 +580,7 @@ app.get('/transactions', apiKeyAuth, async (req, res) => {
 
         res.json({
             success: true,
+            provider: 'shopeepay',
             total_amount: formatted.reduce((acc, t) => acc + t.amount, 0),
             data: { transactions: formatted }
         });
@@ -445,5 +605,5 @@ app.get('/api/logs', apiKeyAuth, (req, res) => {
 
 // Server Listen
 app.listen(PORT, () => {
-    logEvent('SYSTEM', `ShopeePay Partner Gateway berjalan di port ${PORT}`);
+    logEvent('SYSTEM', `QRIS Multi-Provider Gateway (ShopeePay & GoPay) berjalan di port ${PORT} (Default: ${DEFAULT_PROVIDER})`);
 });

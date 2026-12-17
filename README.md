@@ -47,10 +47,23 @@ shopeepay-gateway/
 7. Klik request tersebut, buka tab **Payload**, lalu temukan `data` -> `metadata` -> `token`.
 8. Salin nilai token tersebut (biasanya berawalan huruf `B:`).
 
-### 2. Mengambil `QRIS_STATIC`:
-* Buka profil merchant toko Anda di portal atau aplikasi Shopee Partner.
+### 2. Mengambil `QRIS_STATIC` (ShopeePay / GoPay):
+* Buka profil merchant toko Anda di portal atau aplikasi Shopee Partner / GoBiz.
 * Unduh gambar QRIS toko Anda.
 * Scan gambar tersebut menggunakan aplikasi QR Scanner di HP Anda untuk mendapatkan string teksnya (diawali `000201010211...`).
+
+### 3. Login OTP GoPay / GoBiz Merchant (Cukup 1 Kali Saja)
+Untuk mengaktifkan provider **GoPay / GoBiz**:
+1. Isi `GOPAY_QRIS_STATIC` di berkas `.env` dengan string QRIS statis GoBiz Anda.
+2. Jalankan perintah login interaktif di terminal:
+   ```bash
+   node login-gopay.js
+   ```
+   *(atau `npm run login:gopay`)*
+3. Masukkan nomor HP GoBiz terdaftar (contoh `081234567890`) dan kode OTP 4-digit dari SMS/WhatsApp.
+4. Sesi akan tersimpan aman di `.gopay-session.json` dan **otomatis di-refresh oleh server setiap 6 jam** di background.
+
+> **Multi-Provider Usage:** Tambahkan parameter `provider` (`"shopeepay"` atau `"gopay"`) pada endpoint `/create-qris`, `/check-payment`, `/transactions`, atau `/token-status` (contoh: `POST /create-qris` dengan body `{"amount": 25000, "provider": "gopay"}`, atau `GET /token-status?provider=all`). Jika tidak diisi, otomatis memakai `DEFAULT_PROVIDER` dari `.env`.
 
 ---
 
