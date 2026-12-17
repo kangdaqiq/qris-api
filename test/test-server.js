@@ -46,7 +46,7 @@ setTimeout(async () => {
         const pageRes = await fetch(`http://localhost:3099/qr/${qrisId}`);
         const html = await pageRes.text();
         console.log('Page response status:', pageRes.status, '| HTML length:', html.length);
-        if (!html.includes('Pembayaran QRIS ShopeePay') || !html.includes('25.000')) {
+        if (!html.includes('Pembayaran QRIS') || !html.includes('25.000')) {
             throw new Error('Checkout HTML rendering failed');
         }
         console.log('✅ TEST 4 Passed (Checkout UI rendered properly)\n');

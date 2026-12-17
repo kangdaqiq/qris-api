@@ -25,7 +25,7 @@ const { renderCheckoutHtml } = require('./src/checkoutView');
 const app = express();
 const PORT = process.env.PORT || 3001;
 const API_KEY = process.env.API_KEY || 'shopee-secret-key';
-const DEFAULT_PROVIDER = (process.env.DEFAULT_PROVIDER || 'shopeepay').toLowerCase();
+const DEFAULT_PROVIDER = (process.env.DEFAULT_PROVIDER || 'gopay').toLowerCase();
 let shopeeToken = process.env.SHOPEE_TOKEN || '';
 
 const QRIS_EXPIRY_MS = 15 * 60 * 1000; // 15 menit
